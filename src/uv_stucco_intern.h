@@ -65,6 +65,7 @@ typedef struct MapToMeshBasic {
 	StucWMode wMode;
 	const F32 wScale;
 	const F32 receiveLen;
+	const bool scaleMapUv;
 	const I8 maskIdx;
 } MapToMeshBasic;
 

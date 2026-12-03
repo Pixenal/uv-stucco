@@ -361,7 +361,8 @@ StucErr mapToMeshInternal(
 	InFaceTable *pInFaceTable,
 	StucWMode wMode,
 	F32 wScale,
-	F32 receiveLen
+	F32 receiveLen,
+	bool scaleMapUv
 ) {
 	StucErr err = PIX_ERR_SUCCESS;
 	if (stucCheckIfNoFacesHaveMaskIdx(pMeshIn, maskIdx)) {
@@ -376,6 +377,7 @@ StucErr mapToMeshInternal(
 		.wMode = wMode,
 		.wScale = wScale,
 		.receiveLen = receiveLen,
+		.scaleMapUv = scaleMapUv,
 		.maskIdx = maskIdx,
 		.pInFaceTable = pInFaceTable,
 	};
@@ -1248,7 +1250,8 @@ StucErr mapMapArrToMesh(
 			NULL,
 			wMode,
 			pMapArr->pArr[i].wScale,
-			pMapArr->pArr[i].receiveLen
+			pMapArr->pArr[i].receiveLen,
+			pMapArr->pArr[i].scaleMapUv
 		);
 		PIX_ERR_THROW_IFNOT(err, "map to mesh failed", 1);
 		PIX_ERR_CATCH(1, err, ;);
@@ -1323,7 +1326,7 @@ void destroyAppendedSpAttribs(StucCtx *pCtx, StucMesh *pMesh, UBitField32 flags)
 		if (!(flags >> i & 0x1)) {
 			continue;
 		}
-		Attrib *pAttrib = stucGetActiveAttrib(pCtx, pMesh, i);
+		Attrib *pAttrib = stucGetActiveAttrib(pMesh, i, NULL);
 		if (pAttrib) {
 			if (pAttrib->core.pData) {
 				pCtx->alloc.fpFree(pAttrib->core.pData);
@@ -1554,7 +1557,7 @@ StucErr stucAttribActiveGet(
 	StucAttribUse use,
 	Attrib **ppAttrib
 ) {
-	*ppAttrib = stucGetActiveAttrib(pCtx, pMesh, use);
+	*ppAttrib = stucGetActiveAttrib(pMesh, use, NULL);
 	return PIX_ERR_SUCCESS;
 }
 

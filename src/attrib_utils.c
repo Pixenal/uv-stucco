@@ -281,7 +281,7 @@ StucErr stucAssignActiveAliases(
 			(domain != STUC_DOMAIN_NONE && domain != spAttribDomains[i])) {
 			continue;
 		}
-		Attrib *pAttrib = stucGetActiveAttrib(pCtx, &pMesh->core, i);
+		Attrib *pAttrib = stucGetActiveAttrib(&pMesh->core, i, NULL);
 		if (!pAttrib) {
 			continue;
 		}
@@ -347,7 +347,7 @@ StucErr stucAssignActiveAliases(
 	return err;
 }
 
-Attrib *stucGetActiveAttrib(const StucCtx *pCtx, StucMesh *pMesh, StucAttribUse use) {
+Attrib *stucGetActiveAttrib(StucMesh *pMesh, StucAttribUse use, AttribActive *pIdx) {
 	PIX_ERR_ASSERT("", use >= 0);
 	if (use == STUC_ATTRIB_USE_NONE ||
 		use == STUC_ATTRIB_USE_SP_ENUM_COUNT ||
@@ -356,6 +356,9 @@ Attrib *stucGetActiveAttrib(const StucCtx *pCtx, StucMesh *pMesh, StucAttribUse 
 		return NULL;
 	}
 	AttribActive idx = pMesh->activeAttribs[use];
+	if (pIdx) {
+		*pIdx = idx;
+	}
 	if (!idx.active) {
 		return NULL;
 	}
@@ -369,7 +372,7 @@ const Attrib *stucGetActiveAttribConst(
 	const StucMesh *pMesh,
 	StucAttribUse use
 ) {
-	return stucGetActiveAttrib(pCtx, (StucMesh *)pMesh, use);
+	return stucGetActiveAttrib((StucMesh *)pMesh, use, NULL);
 }
 
 bool stucIsAttribActive(
@@ -1358,7 +1361,7 @@ StucErr stucGetMatchingAttrib(
 	else if (searchActive) {
 		//if merge_active is set, then we merge active in-mesh and map attribs,
 		// regardless of whether they share the same name
-		*ppOut = stucGetActiveAttrib(pCtx, pDest, pSrcAttrib->core.use);
+		*ppOut = stucGetActiveAttrib(pDest, pSrcAttrib->core.use, NULL);
 	}
 	if (*ppOut) {
 		PIX_ERR_RETURN_IFNOT_COND(
@@ -1565,7 +1568,7 @@ void stucSetAttribCopyOpt(
 	}
 	for (I32 i = 1; i < STUC_ATTRIB_USE_ENUM_COUNT; ++i) {
 		if (flags >> i & 0x1) {
-			Attrib *pAttrib = stucGetActiveAttrib(pCtx, pMesh, i);
+			Attrib *pAttrib = stucGetActiveAttrib(pMesh, i, NULL);
 			if (pAttrib) {
 				pAttrib->copyOpt = opt;
 			}

@@ -296,6 +296,7 @@ typedef struct StucMapArrEntry {
 	StucWMode wMode;
 	float wScale;
 	float receiveLen;
+	bool scaleMapUv;
 	int8_t matIdx;
 } StucMapArrEntry;
 

@@ -135,7 +135,7 @@ StucErr stucAssignActiveAliases(
 	UBitField32 flags,
 	StucDomain domain
 );
-Attrib *stucGetActiveAttrib(const StucCtx *pCtx, StucMesh *pMesh, StucAttribUse use);
+Attrib *stucGetActiveAttrib(StucMesh *pMesh, StucAttribUse use, AttribActive *pIdx);
 const Attrib *stucGetActiveAttribConst(
 	const StucCtx *pCtx,
 	const StucMesh *pMesh,

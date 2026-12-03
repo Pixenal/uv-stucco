@@ -254,44 +254,30 @@ StucErr mapUvwToXyzFlat(
 }
 
 static
-PixErr wScaleMulByTbMag(
+F32 uvScaleFromTbMag(
 	const MapToMeshBasic *pBasic,
 	const InterpCaches *pInterpCaches,
-	V2_F32 tbMagCorner,
-	F32 *pWScale
+	V2_F32 tbMag
 ) {
-	PixErr err = PIX_ERR_SUCCESS;
-	V2_F32 tbMag = {0};//scale of tangent & bitangent in xyz compared to uvw
-	if (pBasic->wMode >= STUC_W_AVERAGE_UNIFORM) {
-		I32 island = pBasic->pInIslands->pFaceIsland[pInterpCaches->in.originFace];
-		tbMag = pBasic->pInIslands->pArr[island].tbMag;
-	}
-	else {
-		tbMag = tbMagCorner;
-	}
 	switch (pBasic->wMode) {
 		case STUC_W_NONE:
-			*pWScale *= 1.0f;
 			break;
 		case STUC_W_AVERAGE:
 			// v fallthrough v
 		case STUC_W_AVERAGE_UNIFORM:
-			*pWScale *= (tbMag.d[0] + tbMag.d[1]) / 2.0f; 
-			break;
+			return (tbMag.d[0] + tbMag.d[1]) / 2.0f; 
 		case STUC_W_TANGENT:
 			// v fallthrough v
 		case STUC_W_TANGENT_UNIFORM:
-			*pWScale *= tbMag.d[0];
-			break;
+			return tbMag.d[0];
 		case STUC_W_BITANGENT:
 			// v fallthrough v
 		case STUC_W_BITANGENT_UNIFORM:
-			*pWScale *= tbMag.d[1];
-			break;
+			return tbMag.d[1];
 		default:
 			PIX_ERR_ASSERT("invalid w mode", false);
 	}
-	return err;
+	return 1.0f;
 }
 
 static
@@ -332,22 +318,32 @@ StucErr scaleTbnByUvwMag(
 	InterpCaches *pInterpCaches,
 	InterpCacheLimited *pInVertInterpCache,
 	M3x3 *pTbn,
+	V2_F32 *pTbMag,
 	F32 *pWScale
 ) {
 	StucErr err = PIX_ERR_SUCCESS;
 	F32 wScale = .0f;
 	err = wScaleMulGet(pBasic, tile, pBufMesh, bufCorner, pInVertInterpCache, &wScale);
 	PIX_ERR_RETURN_IFNOT(err, "");
-	V2_F32 tbMag = {
-		pixmV3F32Len(*(V3_F32 *)&pTbn->d[0]), pixmV3F32Len(*(V3_F32 *)&pTbn->d[1])
-	};
-	err = wScaleMulByTbMag(pBasic, pInterpCaches, tbMag, &wScale);
-	PIX_ERR_RETURN_IFNOT(err, "");
+	V2_F32 tbMag = {0};
+	if (pBasic->wMode >= STUC_W_AVERAGE_UNIFORM) {
+		I32 island = pBasic->pInIslands->pFaceIsland[pInterpCaches->in.originFace];
+		tbMag = pBasic->pInIslands->pArr[island].tbMag;
+	}
+	else {
+		tbMag = (V2_F32){
+			pixmV3F32Len(*(V3_F32 *)&pTbn->d[0]), pixmV3F32Len(*(V3_F32 *)&pTbn->d[1])
+		};
+	}
+	wScale *= uvScaleFromTbMag(pBasic, pInterpCaches, tbMag);
 	_((V3_F32 *)&pTbn->d[2] V3MULSEQL wScale);
 	*pTbn = pixmM3x3Invert(pTbn);
 	*pTbn = pixmM3x3Transpose(pTbn);
 	if (pWScale) {
 		*pWScale = wScale;
+	}
+	if (pTbMag) {
+		*pTbMag = tbMag;
 	}
 	return err;
 }
@@ -437,6 +433,7 @@ StucErr xformVertFromUvwToXyz(
 		pInterpCaches,
 		&inVertInterpCache,
 		&tbn,
+		NULL,
 		&wScale
 	);
 	PIX_ERR_RETURN_IFNOT(err, "");
@@ -535,7 +532,7 @@ void cacheAttribPairs(
 			pEntry->pOut->core.type != STUC_ATTRIB_STRING
 		);
 		if (pEntry->pOut ==
-			stucGetActiveAttrib(pBasic->pCtx, &pOutMesh->core, STUC_ATTRIB_USE_POS)
+			stucGetActiveAttrib(&pOutMesh->core, STUC_ATTRIB_USE_POS, NULL)
 		) {
 			continue;
 		}
@@ -689,6 +686,42 @@ StucErr interpAndBlendAttribs(
 		}
 	}
 	return err;
+}
+
+static
+void scaleMapUv(const MapToMeshBasic *pBasic, StucMesh *pMesh, I32 idx, V2_F32 tbMag) {
+	AttribUse use = STUC_ATTRIB_USE_UV;
+	AttribActive attribIdx = {0};
+	Attrib *pAttrib = stucGetActiveAttrib(pMesh, use, &attribIdx);
+	PIX_ERR_ASSERT("", pAttrib && attribIdx.domain == STUC_DOMAIN_CORNER);
+	const StucBlendOpt *pOpts =
+		stucGetBlendOpt(pBasic->pOptArr, attribIdx.idx, attribIdx.domain);
+	if (pOpts->blendConfig.order) {
+		return;//outmesh is using in-mesh uv's
+	}
+	PIX_ERR_ASSERT("uv attrib is wrong type", pAttrib->core.type == STUC_ATTRIB_V2_F32);
+	V2_F32 *pUv = stucAttribAsVoid(&pAttrib->core, idx);
+	switch (pBasic->wMode) {
+		case STUC_W_NONE:
+			// v fallthrough v
+		case STUC_W_AVERAGE:
+			// v fallthrough v
+		case STUC_W_AVERAGE_UNIFORM:
+			_(pUv V2MULEQL tbMag);
+			break;
+		case STUC_W_TANGENT:
+			// v fallthrough v
+		case STUC_W_TANGENT_UNIFORM:
+			_(pUv V2MULSEQL tbMag.d[0]);
+			break;
+		case STUC_W_BITANGENT:
+			// v fallthrough v
+		case STUC_W_BITANGENT_UNIFORM:
+			_(pUv V2MULSEQL tbMag.d[1]);
+			break;
+		default:
+			PIX_ERR_ASSERT("invalid w mode", false);
+	}
 }
 
 //TODO account for stretching along bi/tangent
@@ -972,6 +1005,7 @@ StucErr stucInterpCornerAttribs(void *pArgsVoid) {
 				&tbn
 			);
 			PIX_ERR_RETURN_IFNOT(err, "");
+			V2_F32 tbMag = {0};
 			err = scaleTbnByUvwMag(
 				pBasic,
 				tile,
@@ -983,9 +1017,13 @@ StucErr stucInterpCornerAttribs(void *pArgsVoid) {
 					.origin = STUC_ATTRIB_ORIGIN_MESH_IN
 				},
 				&tbn,
+				&tbMag,
 				NULL
 			);
 			PIX_ERR_RETURN_IFNOT(err, "");
+			if (pBasic->scaleMapUv) {
+				scaleMapUv(pBasic, &pArgs->pOutMesh->core, corner, tbMag);
+			}
 			xformNormals(
 				&pArgs->pOutMesh->core,
 				corner,
