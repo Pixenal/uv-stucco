@@ -2464,6 +2464,7 @@ StucErr stucMapLoadIntern(StucCtx *pCtx, StucMapDepEntry *pEntry) {
 				&pMap->indexedAttribs,
 				&meshOut,
 				&outIdxAttribArr,
+				NULL,//TODO apply this to out-mesh uv
 				false, //TODO should this be true? if not remove option from merge func,
 				false
 			);

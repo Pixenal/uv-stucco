@@ -635,6 +635,7 @@ StucErr stucQueueMapToMesh(
 	StucAttribIndexedArr *pInIndexedAttribs,
 	StucMesh *pMeshOut,
 	StucAttribIndexedArr *pOutIndexedAttribs,
+	PixtyV2_F32 *pUvScaleOut,
 	bool triangulate
 );
 STUC_EXPORT
@@ -646,6 +647,7 @@ StucErr stucMapToMesh(
 	const StucAttribIndexedArr *pInIndexedAttribs,
 	StucMesh *pMeshOut,
 	StucAttribIndexedArr *pOutIndexedAttribs,
+	PixtyV2_F32 *pUvScaleOut,//TODO move this into out-mesh mesh attribs
 	bool keepExistingIdxAttribs,
 	bool triangulate
 );

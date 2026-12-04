@@ -356,6 +356,7 @@ StucErr mapToMeshInternal(
 	const StucMap *pMap,
 	Mesh *pMeshIn,
 	StucMesh *pOutMesh,
+	V2_F32 *pUvScaleOut,
 	I8 maskIdx,
 	const StucBlendOptArr *pOptArr,
 	InFaceTable *pInFaceTable,
@@ -494,7 +495,7 @@ StucErr mapToMeshInternal(
 		&mergeTable
 	);
 	PIX_ERR_RETURN_IFNOT(err, "");
-	if (basic.wMode >= STUC_W_AVERAGE_UNIFORM) {
+	if (basic.wMode >= STUC_W_AVERAGE_UNIFORM || pUvScaleOut) {
 		//if w mode is uniform, island bi/tangent mag will be used during xform,
 		//so set that now
 		for (I32 i = 0; i < pInIslands->count; ++i) {
@@ -510,8 +511,13 @@ StucErr mapToMeshInternal(
 			_(&tbMag V2ADDEQL pInIslands->pArr[i].tbMag);
 		}
 		_(&tbMag V2DIVSEQL (F32)pInIslands->count);
-		for (I32 i = 0; i < pInIslands->count; ++i) {
-			pInIslands->pArr[i].tbMag = tbMag;
+		if (basic.wMode >= STUC_W_AVERAGE_UNIFORM) {
+			for (I32 i = 0; i < pInIslands->count; ++i) {
+				pInIslands->pArr[i].tbMag = tbMag;
+			}
+		}
+		if (pUvScaleOut) {
+			*pUvScaleOut = tbMag;
 		}
 	}
 	
@@ -1002,6 +1008,7 @@ typedef struct StucMapToMeshArgs {
 	StucAttribIndexedArr *pInIndexedAttribs;
 	StucMesh *pMeshOut;
 	StucAttribIndexedArr *pOutIndexedAttribs;
+	V2_F32 *pUvScaleOut;
 	bool triangulate;
 } StucMapToMeshArgs;
 
@@ -1016,6 +1023,7 @@ StucErr mapToMeshFromJob(void *pArgsVoid, I32 threadId) {
 		pArgs->pInIndexedAttribs,
 		pArgs->pMeshOut,
 		pArgs->pOutIndexedAttribs,
+		pArgs->pUvScaleOut,
 		false,
 		pArgs->triangulate
 	);
@@ -1031,6 +1039,7 @@ StucErr stucQueueMapToMesh(
 	StucAttribIndexedArr *pInIndexedAttribs,
 	StucMesh *pMeshOut,
 	StucAttribIndexedArr *pOutIndexedAttribs,
+	V2_F32 *pUvScaleOut,
 	bool triangulate
 ) {
 	StucMapToMeshArgs *pArgs = pCtx->alloc.fpMalloc(sizeof(StucMapToMeshArgs));
@@ -1041,6 +1050,7 @@ StucErr stucQueueMapToMesh(
 		.pInIndexedAttribs = pInIndexedAttribs,
 		.pMeshOut = pMeshOut,
 		.pOutIndexedAttribs = pOutIndexedAttribs,
+		.pUvScaleOut = pUvScaleOut,
 		.triangulate = triangulate
 	};
 	pixthJobsInit(pJobHandle, 1, mapToMeshFromJob, (void **)&pArgs);
@@ -1148,6 +1158,7 @@ StucErr mapMapArrToMesh(
 	const StucAttribIndexedArr *pInIndexedAttribs,
 	StucMesh *pMeshOut,
 	StucAttribIndexedArr *pOutIndexedAttribs,
+	V2_F32 *pUvScaleOut,//TODO move this into out-mesh mesh attribs
 	bool keepExistingIdxAttribs
 ) {
 	StucErr err = PIX_ERR_SUCCESS;
@@ -1245,6 +1256,7 @@ StucErr mapMapArrToMesh(
 			pMap,
 			pMeshIn,
 			&pOutBufArr[i].core,
+			pUvScaleOut,
 			matIdx,
 			pMapArr->pArr[i].blendOptArr,
 			NULL,
@@ -1421,6 +1433,7 @@ StucErr stucMapToMesh(
 	const StucAttribIndexedArr *pInIndexedAttribs,
 	StucMesh *pMeshOut,
 	StucAttribIndexedArr *pOutIndexedAttribs,
+	V2_F32 *pUvScaleOut,
 	bool keepExistingIdxAttribs,
 	bool triangulate
 ) {
@@ -1467,6 +1480,7 @@ StucErr stucMapToMesh(
 		pInIndexedAttribs,
 		pMeshOut,
 		pOutIndexedAttribs,
+		pUvScaleOut,
 		keepExistingIdxAttribs
 	);
 	PIX_ERR_THROW_IFNOT(err, "", 0);
