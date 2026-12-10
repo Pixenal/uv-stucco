@@ -55,7 +55,7 @@ void initHalfPlaneLookup(
 
 void stucGetInFaceBounds(PixmshV2Bb *pBb, const V2_F32 *pUvs, FaceRange face);
 bool stucCheckIfVertIsPreserve(const Mesh *pMesh, I32 vert);
-bool stucCheckIfEdgeIsReceive(const Mesh *pMesh, I32 edge, F32 receiveLen);
+//bool stucCheckIfEdgeIsReceive(const Mesh *pMesh, I32 edge, F32 receiveLen);
 
 InsideStatus stucIsPointInHalfPlane(
 	V2_F32 point,
@@ -119,7 +119,12 @@ V3_F32 stucGetBarycentricInFaceFromUvs(
 	);
 }
 
-StucErr stucBuildEdgeList(StucCtx *pCtx, StucMesh *pMesh);
+StucErr stucBuildEdgeList(
+	StucCtx *pCtx,
+	const StucMesh *pMesh,
+	I32 *pEdges,
+	I32 *pEdgeCount
+);
 void stucProgressBarClear();
 void stucProgressBarPrint(StucCtx *pCtx, I32 progress);
 void stucStageBegin(void *pCtx, StucStageReport *pReport, const char *pName);
@@ -308,4 +313,16 @@ I32 stucCouldInEdgeIntersectMapFace(const Mesh *pMesh, I32 edge) {
 	bool preserve = stucGetIfPreserveEdge(pMesh, edge);
 	bool ret = stucGetIfSeamEdge(pMesh, edge) || stucGetIfMatBorderEdge(pMesh, edge);
 	return preserve && !ret ? 2 : preserve || ret;
+}
+
+static inline
+Mesh *stucOutMeshFromPart(MapToMeshBasic *pBasic, I32 part) {
+	PixtyValidIdx8 partMeshIdx = pBasic->partArr.redirArr[part];
+	PIX_ERR_ASSERT("", partMeshIdx.valid && partMeshIdx.idx >= 0);
+	return pBasic->partArr.pArr + partMeshIdx.idx;
+}
+
+static inline
+const Mesh *stucOutMeshFromPartConst(const MapToMeshBasic *pBasic, I32 part) {
+	return stucOutMeshFromPart((MapToMeshBasic *)pBasic, part);
 }

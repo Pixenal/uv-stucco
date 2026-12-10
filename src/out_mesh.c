@@ -8,52 +8,48 @@ SPDX-License-Identifier: Apache-2.0
 #include <attrib_utils.h>
 #include <merge_and_snap.h>
 
-StucErr stucInitOutMesh(
-	MapToMeshBasic *pBasic,
-	PixuctHTable *pMergeTable
+StucErr stucAllocOutMesh(
+	MapToMeshBasic *pBasic
 	//, I32 snappedVerts
 ) {
 	StucErr err = PIX_ERR_SUCCESS;
 	const StucAlloc *pAlloc = &pBasic->pCtx->alloc;
-	Mesh *pMesh = &pBasic->outMesh;
-	pMesh->core.type.type = STUC_OBJECT_DATA_MESH_BUF;
-	PixalcLinAlloc *pVertAlloc = pixuctHTableAllocGet(pMergeTable, 0);
-	PixalcLinAlloc *pIntersectVertAlloc = pixuctHTableAllocGet(pMergeTable, 1);
-	I32 bufVertTotal = pixalcLinAllocGetCount(pVertAlloc);
-	bufVertTotal += pixalcLinAllocGetCount(pIntersectVertAlloc);
-	//bufVertTotal -= snappedVerts;
-	pMesh->faceBufSize = bufVertTotal;
-	pMesh->cornerBufSize = pMesh->faceBufSize * 2;
-	pMesh->edgeBufSize = pMesh->cornerBufSize;
-	pMesh->vertBufSize = pMesh->faceBufSize;
-	pMesh->core.pFaces = pAlloc->fpMalloc(sizeof(I32) * pMesh->faceBufSize);
-	pMesh->core.pCorners = pAlloc->fpMalloc(sizeof(I32) * pMesh->cornerBufSize);
-	//pMesh->core.pEdges = pAlloc->fpMalloc(sizeof(I32) * pMesh->edgeBufSize);
+	for (I32 i = 0; i < pBasic->partArr.count; ++i) {
+		Mesh *pMesh = pBasic->partArr.pArr + i;
+		pMesh->core.type.type = STUC_OBJECT_DATA_MESH_INTERN;
+		//bufVertTotal -= snappedVerts;
+		//pMesh->edgeBufSize = pMesh->cornerBufSize;
+		pMesh->core.pFaces = pAlloc->fpMalloc(sizeof(I32) * pMesh->faceBufSize);
+		pMesh->core.pCorners = pAlloc->fpMalloc(sizeof(I32) * pMesh->cornerBufSize);
+		//pMesh->core.pEdges = pAlloc->fpMalloc(sizeof(I32) * pMesh->edgeBufSize);
 
-	//in-mesh is the active src,
-	// unmatched active map attribs will not be marked active
-	const Mesh *srcs[2] = {pBasic->pInMesh, pBasic->pMap->pMesh};
-	err = stucAllocAttribsFromMeshArr(
-		pBasic->pCtx,
-		pMesh,
-		2,
-		srcs,
-		0,
-		true, true, false, false
-	);
-	PIX_ERR_THROW_IFNOT(err, "", 0);
-	err = stucAssignActiveAliases(
-		pBasic->pCtx,
-		pMesh,
-		STUC_ATTRIB_USE_FIELD(((StucAttribUse[]) {
-			STUC_ATTRIB_USE_POS,
-			STUC_ATTRIB_USE_UV,
-			STUC_ATTRIB_USE_NORMAL
-		})),
-		STUC_DOMAIN_NONE
-	);
+		//in-mesh is the active src,
+		// unmatched active map attribs will not be marked active
+		const Mesh *srcs[2] = {pBasic->pInMesh, pBasic->pMap->pMesh};
+		err = stucAllocAttribsFromMeshArr(
+			pBasic->pCtx,
+			pMesh,
+			2,
+			srcs,
+			0,
+			true, true, false, false
+		);
+		PIX_ERR_THROW_IFNOT(err, "", 0);
+		err = stucAssignActiveAliases(
+			pBasic->pCtx,
+			pMesh,
+			STUC_ATTRIB_USE_FIELD(((StucAttribUse[]) {
+				STUC_ATTRIB_USE_POS,
+				STUC_ATTRIB_USE_UV,
+				STUC_ATTRIB_USE_NORMAL
+			})),
+			STUC_DOMAIN_NONE
+		);
+	}
 	PIX_ERR_CATCH(0, err,
-		stucMeshDestroy(pBasic->pCtx, &pMesh->core);
+		for (I32 i = 0; i < pBasic->partArr.count; ++i) {
+			stucMeshDestroy(pBasic->pCtx, &pBasic->partArr.pArr[i].core);
+		}
 	;);
 	return err;
 }
@@ -74,7 +70,8 @@ void stucAddVertsToOutMesh(
 				continue; //vert has been snapped to another - skip
 			}
 		}
-		I32 vert = stucMeshAddVert(pBasic->pCtx, &pBasic->outMesh, NULL);
+		Mesh *pOutMesh = stucOutMeshFromPart(pBasic, pEntry->key.part);
+		I32 vert = stucMeshAddVert(pBasic->pCtx, pOutMesh, NULL);
 		pEntry->outVert = vert;
 	}
 }
@@ -111,6 +108,12 @@ PixErr addBufFaceToOutMesh(
 	pOutBuf->buf.count = 0;
 	BufFace bufFace = pBufMesh->faces.pArr[faceIdx];
 	bool inFaceOnly = true;
+
+	I32 part = stucPartGet(pBasic, bufFace.mapFace);
+	PixtyValidIdx8 outMeshIdx = pBasic->partArr.redirArr[part];
+	PIX_ERR_ASSERT("", outMeshIdx.valid);
+	Mesh *pOutMesh = pBasic->partArr.pArr + outMeshIdx.idx;
+
 	for (I32 i = 0; i < bufFace.size; ++i) {
 		FaceCorner bufCorner = {.face = faceIdx, .corner = i};
 		MergeTableKey key = {0};
@@ -188,15 +191,15 @@ PixErr addBufFaceToOutMesh(
 		return err; //skip face
 	}
 	bool reverseWind = !bufFace.wind && !inFaceOnly;
-	I32 outFace = stucMeshAddFace(pBasic->pCtx, &pBasic->outMesh, NULL);
-	pBasic->outMesh.core.pFaces[outFace] = pBasic->outMesh.core.cornerCount;
+	I32 outFace = stucMeshAddFace(pBasic->pCtx, pOutMesh, NULL);
+	pOutMesh->core.pFaces[outFace] = pOutMesh->core.cornerCount;
 
 	if (pCark->valid) {
 		CarkLog log = {0};
 		StucStage stage = STUC_STAGE_OUTMESH;
 		err = CARK_LOG_START(*pCark, 0, stage, 0, 0, outFace, log);
 		PIX_ERR_RETURN_IFNOT(err, "");
-		err = carkOutLogComp(&log, 0, NULL, &pBasic->outMesh.core.cornerCount);
+		err = carkOutLogComp(&log, 0, NULL, &pOutMesh->core.cornerCount);
 		PIX_ERR_RETURN_IFNOT(err, "");
 		err = carkOutLogComp(&log, 1, NULL, &pOutBuf->final.count);
 		PIX_ERR_RETURN_IFNOT(err, "");
@@ -208,7 +211,7 @@ PixErr addBufFaceToOutMesh(
 
 	for (I32 i = 0; i < pOutBuf->final.count; ++i) {
 		I32 idx = reverseWind ? pOutBuf->final.count - i - 1 : i;
-		I32 outCorner = stucMeshAddCorner(pBasic->pCtx, &pBasic->outMesh, NULL);
+		I32 outCorner = stucMeshAddCorner(pBasic->pCtx, pOutMesh, NULL);
 		I32 newIdx = -1;
 		PIXALC_DYN_ARR_ADD(pAlloc, pOutBufIdxArr, newIdx);
 		PIX_ERR_ASSERT("", newIdx != -1);
@@ -216,7 +219,7 @@ PixErr addBufFaceToOutMesh(
 			.corner = pOutBuf->final.pArr[idx].bufCorner,
 			.mergedVert = pOutBuf->final.pArr[idx].mergedVert,
 		};
-		pBasic->outMesh.core.pCorners[outCorner] = newIdx;
+		pOutMesh->core.pCorners[outCorner] = newIdx;
 	}
 	return err;
 }
@@ -230,15 +233,22 @@ void stucAddFacesAndCornersToOutMesh(
 	BufOutRangeTable *pBufOutTable,
 	bool clip
 ) {
+	const StucAlloc *pAlloc = &pBasic->pCtx->alloc;
 	OutCornerBuf outBuf = {.buf.size = 16, .final.size = 16};
-	outBuf.buf.pArr =
-		pBasic->pCtx->alloc.fpMalloc(outBuf.buf.size * sizeof(OutCornerBufCorner));
-	outBuf.final.pArr =
-		pBasic->pCtx->alloc.fpMalloc(outBuf.final.size * sizeof(OutCornerBufCorner));
+	outBuf.buf.pArr = pAlloc->fpMalloc(outBuf.buf.size * sizeof(OutCornerBufCorner));
+	outBuf.final.pArr = pAlloc->fpMalloc(outBuf.final.size * sizeof(OutCornerBufCorner));
 	for (I32 i = 0; i < pBufMeshArr->count; ++i) {
-		BufOutRange *pRange = pBufOutTable->pArr + pBufOutTable->count;
-		*pRange = (BufOutRange){.bufMesh = i, .clip = clip};
-		I32 cornerStart = pBasic->outMesh.core.cornerCount;
+		BufOutRange *pRange = pBufOutTable->pTable + pBufOutTable->count;
+		*pRange = (BufOutRange){
+			.bufMesh = i,
+			.clip = clip,
+			.rangeIdx = pBufOutTable->count * pBasic->partArr.count
+		};
+		for (I32 j = 0; j < pBasic->partArr.count; ++j) {
+			pBufOutTable->pArr[pRange->rangeIdx + j] = (Range){
+				.start = pBasic->partArr.pArr[j].core.cornerCount,
+			};
+		}
 		const BufMesh *pBufMesh = pBufMeshArr->pArr + i;
 		for (I32 j = 0; j < pBufMesh->faces.count; ++j) {
 			addBufFaceToOutMesh(
@@ -251,13 +261,19 @@ void stucAddFacesAndCornersToOutMesh(
 				j
 			);
 		}
-		if (cornerStart == pBasic->outMesh.core.cornerCount) {
-			pRange->empty = true;
-			continue;
+		bool empty = true;
+		for (I32 j = 0; j < pBasic->partArr.count; ++j) {
+			Range *pPartRange = pBufOutTable->pArr + pRange->rangeIdx + j;
+			StucMesh *pPartMesh = &pBasic->partArr.pArr[j].core;
+			pPartRange->end = pPartMesh->cornerCount;
+			if (pPartRange->start == pPartRange->end) {
+				continue;
+			}
+			empty = false;
 		}
-		pRange->outCorners.start = cornerStart;
-		pRange->outCorners.end = pBasic->outMesh.core.cornerCount;
-		++pBufOutTable->count;
+		if (!empty) {
+			++pBufOutTable->count;
+		}
 	}
 	PIXALC_DYN_ARR_DESTROY(&pBasic->pCtx->alloc, &outBuf.buf);
 	PIXALC_DYN_ARR_DESTROY(&pBasic->pCtx->alloc, &outBuf.final);

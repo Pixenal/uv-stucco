@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 #include <map.h>
 #include <job.h>
 #include <utils.h>
+#include <attrib_utils.h>
 
 static
 I32 bufMeshArrGetVertCount(const BufMeshArr *pBufMeshes) {
@@ -201,7 +202,8 @@ static
 void mergeTableAddVert(
 	PixuctHTable *pTable,
 	const MergeTableKey *pKey,
-	VertMergeCorner *pInitInfo
+	VertMergeCorner *pInitInfo,
+	Mesh *pOutMesh
 ) {
 	VertMerge *pEntry = NULL;
 	SearchResult result = pixuctHTableGet(
@@ -217,6 +219,9 @@ void mergeTableAddVert(
 	PIX_ERR_ASSERT("", result == PIX_SEARCH_ADDED || result == PIX_SEARCH_FOUND);
 	if (result == PIX_SEARCH_FOUND) {
 		pEntry->cornerCount++;
+	}
+	else {
+		++pOutMesh->vertBufSize;
 	}
 }
 
@@ -237,6 +242,7 @@ void stucMergeTableGetVertKey(
 		&vertInfo,
 		pKey
 	);
+	pKey->part = stucPartGet(pBasic, mapFace);
 }
 
 static
@@ -246,7 +252,8 @@ void mergeTableAddVerts(
 	bool clipped,
 	I32 bufMeshIdx,
 	FaceCorner bufCorner,
-	PixuctHTable *pTable
+	PixuctHTable *pTable,
+	Mesh *pOutMesh
 ) {
 	const BufMesh *pBufMesh = pBufMeshArr->pArr + bufMeshIdx;
 	I32 bufCornerIdx = pBufMesh->faces.pArr[bufCorner.face].start + bufCorner.corner;
@@ -260,11 +267,11 @@ void mergeTableAddVerts(
 	I32 mapFace = pBufMesh->faces.pArr[bufCorner.face].mapFace;
 	V2_I16 tile = pBufMesh->faces.pArr[bufCorner.face].tile;
 	stucMergeTableGetVertKey(pBasic, tile, pBufMesh, mapFace, bufCorner, &key);
-	mergeTableAddVert(pTable, &key, &initInfo);
+	mergeTableAddVert(pTable, &key, &initInfo, pOutMesh);
 }
 
-void stucMergeVerts(
-	const MapToMeshBasic *pBasic,
+void stucMergeVertsAndInitParts(
+	MapToMeshBasic *pBasic,
 	const BufMeshArr *pBufMeshArr,
 	bool clipped,
 	PixuctHTable *pTable
@@ -272,14 +279,28 @@ void stucMergeVerts(
 	for (I32 i = 0; i < pBufMeshArr->count; ++i) {
 		const BufMesh *pBufMesh = pBufMeshArr->pArr + i;
 		for (I32 j = 0; j < pBufMesh->faces.count; ++j) {
-			for (I32 k = 0; k < pBufMesh->faces.pArr[j].size; ++k) {
+			BufFace *pBufFace = pBufMesh->faces.pArr + j;
+			I32 part = stucPartGet(pBasic, pBufFace->mapFace);
+			PixtyValidIdx8 *pInfoIdx = pBasic->partArr.redirArr + part;
+			if (!pInfoIdx->valid) {
+				I32 newIdx = 0;
+				PIXALC_DYN_ARR_ADD_ZERO(&pBasic->pCtx->alloc, &pBasic->partArr, newIdx);
+				PIX_ERR_ASSERT("", pInfoIdx->idx <= INT8_MAX);
+				pInfoIdx->idx = newIdx;
+				pInfoIdx->valid = true;
+			}
+			Mesh *pOutMesh = pBasic->partArr.pArr + pInfoIdx->idx;
+			++pOutMesh->faceBufSize;
+			pOutMesh->cornerBufSize += pBufFace->size;
+			for (I32 k = 0; k < pBufFace->size; ++k) {
 				mergeTableAddVerts(
 					pBasic,
 					pBufMeshArr,
 					clipped,
 					i,
 					(FaceCorner) {.face = j, .corner = k},
-					pTable
+					pTable,
+					pOutMesh
 				);
 			}
 		}

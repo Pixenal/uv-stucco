@@ -34,7 +34,7 @@ typedef struct Mesh {
 	Stuc_V2_F32 *pUvs;
 	I8 *pEdgePreserve;
 	I8 *pVertPreserve;
-	I8 *pEdgeReceive;
+	I8 *pPart;
 	I32 *pUsg;
 	//it'd be ideal if this were unsigned, do dcc's usually store mats unsigned though?
 	//probably not worth it tbh, i've never see an object with 128 mat slots let alone 256
@@ -51,6 +51,12 @@ typedef struct Mesh {
 	I32 edgeBufSize;
 	I32 vertBufSize;
 } Mesh;
+
+typedef struct MeshArr {
+	Mesh *pArr;
+	I32 size;
+	I32 count;
+} MeshArr;
 
 typedef struct MeshCounts {
 	I32 faces;

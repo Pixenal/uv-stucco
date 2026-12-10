@@ -2454,33 +2454,42 @@ StucErr stucMapLoadIntern(StucCtx *pCtx, StucMapDepEntry *pEntry) {
 				pArrEntry->map.ptr = pEntry->deps.pArr[pArrEntry->map.idx]->pMap;
 				PIX_ERR_ASSERT("", pMapArr->pArr[j].map.ptr);
 			}
-			StucMesh meshOut = {0};
-			AttribIndexedArr outIdxAttribArr = {0};
+			StucOutArr outArr = {0};
 			err = stucMapToMesh(
 				pCtx,
 				0,
 				pMapArr,
 				&pMesh->core,
 				&pMap->indexedAttribs,
-				&meshOut,
-				&outIdxAttribArr,
+				&outArr,
 				NULL,//TODO apply this to out-mesh uv
 				false, //TODO should this be true? if not remove option from merge func,
+				false,
 				false
 			);
 			PIX_ERR_THROW_IFNOT(err, "", 0);
+			StucOut *pOut = outArr.pArr;
 			//TODO edge list returned from stucMapToMesh is broken, this is a temp fix
-			if (meshOut.pEdges) {
-				pCtx->alloc.fpFree(meshOut.pEdges);
-				meshOut.pEdges = NULL;
+			if (pOut->mesh.pEdges) {
+				pCtx->alloc.fpFree(pOut->mesh.pEdges);
+				pOut->mesh.pEdges = NULL;
 			}
-			err = stucBuildEdgeList(pCtx, &meshOut);
+			pOut->mesh.pEdges =
+				pCtx->alloc.fpMalloc(sizeof(I32) * pOut->mesh.cornerCount);
+			err = stucBuildEdgeList(
+				pCtx,
+				&pOut->mesh,
+				pOut->mesh.pEdges,
+				&pOut->mesh.edgeCount
+			);
 			PIX_ERR_THROW_IFNOT(err, "", 0);
 			stucAttribIndexedArrDestroy(pCtx, &pMap->indexedAttribs);
-			pMap->indexedAttribs = outIdxAttribArr;
+			pMap->indexedAttribs = pOut->idxAttribs;
 			stucMeshDestroy(pCtx, &pMesh->core);
-			pMesh->core = meshOut;
+			pMesh->core = pOut->mesh;
 			++targetIdx;
+			err = stucOutArrDestroy(pCtx, &outArr, false);
+			PIX_ERR_THROW_IFNOT(err, "", 0);
 		}
 		err = stucAssignActiveAliases(
 			pCtx,
@@ -2489,7 +2498,7 @@ StucErr stucMapLoadIntern(StucCtx *pCtx, StucMapDepEntry *pEntry) {
 				STUC_ATTRIB_USE_POS,
 				STUC_ATTRIB_USE_UV,
 				STUC_ATTRIB_USE_NORMAL,
-				STUC_ATTRIB_USE_RECEIVE,
+				STUC_ATTRIB_USE_PART,
 				STUC_ATTRIB_USE_IDX
 			})),
 			STUC_DOMAIN_NONE
@@ -2538,7 +2547,7 @@ StucErr stucMapLoadIntern(StucCtx *pCtx, StucMapDepEntry *pEntry) {
 			STUC_ATTRIB_USE_POS,
 			STUC_ATTRIB_USE_UV,
 			STUC_ATTRIB_USE_NORMAL,
-			STUC_ATTRIB_USE_RECEIVE,
+			STUC_ATTRIB_USE_PART,
 			STUC_ATTRIB_USE_USG,
 			STUC_ATTRIB_USE_IDX,
 			STUC_ATTRIB_USE_EDGE_LEN,

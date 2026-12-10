@@ -76,7 +76,7 @@ typedef enum StucAttribUse {
 	STUC_ATTRIB_USE_UV,
 	STUC_ATTRIB_USE_NORMAL,
 	STUC_ATTRIB_USE_PRESERVE_EDGE,
-	STUC_ATTRIB_USE_RECEIVE,
+	STUC_ATTRIB_USE_PART,
 	STUC_ATTRIB_USE_PRESERVE_VERT,
 	STUC_ATTRIB_USE_USG,
 	STUC_ATTRIB_USE_TANGENT,
@@ -328,6 +328,23 @@ typedef struct StucMesh {
 	int32_t edgeCount;
 	int32_t vertCount;
 } StucMesh;
+
+typedef struct StucOut {
+	StucMesh mesh;
+	StucAttribIndexedArr idxAttribs;
+} StucOut;
+
+typedef struct StucOutArr {
+	StucOut *pArr;
+	I32 size;
+	I32 count;
+} StucOutArr;
+
+typedef struct StucMeshArr {
+	StucMesh *pArr;
+	int32_t size;
+	int32_t count;
+} StucMeshArr;
 
 typedef struct StucObject {
 	StucObjectData *pData;
@@ -633,10 +650,10 @@ StucErr stucQueueMapToMesh(
 	StucMapArr *pMapArr,
 	StucMesh *pMeshIn,
 	StucAttribIndexedArr *pInIndexedAttribs,
-	StucMesh *pMeshOut,
-	StucAttribIndexedArr *pOutIndexedAttribs,
+	StucOutArr *pOutArr,
 	PixtyV2_F32 *pUvScaleOut,
-	bool triangulate
+	bool triangulate,
+	bool splitParts
 );
 STUC_EXPORT
 StucErr stucMapToMesh(
@@ -645,11 +662,11 @@ StucErr stucMapToMesh(
 	const StucMapArr *pMapArr,
 	const StucMesh *pMeshIn,
 	const StucAttribIndexedArr *pInIndexedAttribs,
-	StucMesh *pMeshOut,
-	StucAttribIndexedArr *pOutIndexedAttribs,
+	StucOutArr *pOutArr,
 	PixtyV2_F32 *pUvScaleOut,//TODO move this into out-mesh mesh attribs
 	bool keepExistingIdxAttribs,
-	bool triangulate
+	bool triangulate,
+	bool splitParts
 );
 STUC_EXPORT
 StucErr stucObjArrDestroy(const StucCtx *pCtx, StucObjArr *pArr);
@@ -800,6 +817,8 @@ STUC_EXPORT
 StucErr stucLogPathSet(StucCtx *pCtx, const char *pPath);
 STUC_EXPORT
 const char *stucNameFromPath(const char *pStr, I32 *pNameLen, I32 *pPathLen);
+STUC_EXPORT
+StucErr stucOutArrDestroy(StucCtx *pCtx, StucOutArr *pOutArr, bool deep);
 
 #ifdef STUC_DEBUG_UTILS
 static inline

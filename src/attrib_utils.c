@@ -72,7 +72,7 @@ static const StucDomain spAttribDomains[STUC_ATTRIB_USE_SP_ENUM_COUNT] = {
 	STUC_DOMAIN_CORNER,
 	STUC_DOMAIN_CORNER,
 	STUC_DOMAIN_EDGE,
-	STUC_DOMAIN_EDGE,
+	STUC_DOMAIN_FACE,
 	STUC_DOMAIN_VERT,
 	STUC_DOMAIN_VERT,
 	STUC_DOMAIN_CORNER,
@@ -298,8 +298,8 @@ StucErr stucAssignActiveAliases(
 			case STUC_ATTRIB_USE_PRESERVE_EDGE:
 				pMesh->pEdgePreserve = pAttrib->core.pData;
 				break;
-			case STUC_ATTRIB_USE_RECEIVE:
-				pMesh->pEdgeReceive = pAttrib->core.pData;
+			case STUC_ATTRIB_USE_PART:
+				pMesh->pPart = pAttrib->core.pData;
 				break;
 			case STUC_ATTRIB_USE_PRESERVE_VERT:
 				pMesh->pVertPreserve = pAttrib->core.pData;
@@ -1533,6 +1533,11 @@ void stucReallocAttrib(
 ) {
 	I8 oldFirstElement = *(I8 *)stucAttribAsVoid(pAttrib, 0);
 	I32 attribSize = stucGetAttribSizeIntern(pAttrib->type);
+	if (!newLen) {
+		pAlloc->fpFree(pAttrib->pData);
+		pAttrib->pData = NULL;
+		return;
+	}
 	pAttrib->pData = pAlloc->fpRealloc(pAttrib->pData, attribSize * newLen);
 	I8 newFirstElement = *(I8 *)stucAttribAsVoid(pAttrib, 0);
 	PIX_ERR_ASSERT("", newFirstElement == oldFirstElement);
@@ -1546,6 +1551,7 @@ void stucReallocAttribArr(
 	AttribArray *pAttribArr,
 	const I32 newLen
 ) {
+	//TODO make this max value an overridable macro
 	PIX_ERR_ASSERT("", newLen >= 0 && newLen < 100000000);
 	for (I32 i = 0; i < pAttribArr->count; ++i) {
 		Attrib *pAttrib = pAttribArr->pArr + i;
@@ -1637,10 +1643,12 @@ void stucInitAttrib(
 	AttribType type,
 	StucAttribUse use
 ) {
+	*pAttrib = (StucAttrib){
+		.interpolate = interpolate,
+		.origin = origin,
+		.copyOpt = copyOpt
+	};
 	stucInitAttribCore(pAlloc, &pAttrib->core, pName, dataLen, type, use);
-	pAttrib->interpolate = interpolate;
-	pAttrib->origin = origin;
-	pAttrib->copyOpt = copyOpt;
 }
 
 void stucInitAttribCore(

@@ -1578,7 +1578,9 @@ SrcFaces stucGetSrcFacesForBufCorner(
 	const BufMesh *pBufMesh,
 	FaceCorner corner
 ) {
+	PIX_ERR_ASSERT("", corner.face < pBufMesh->faces.count);
 	BufFace bufFace = pBufMesh->faces.pArr[corner.face];
+	PIX_ERR_ASSERT("", bufFace.start + corner.corner < pBufMesh->corners.count);
 	BufCorner bufCorner = pBufMesh->corners.pArr[bufFace.start + corner.corner];
 	SrcFaces faces = {.map = bufFace.mapFace};
 	switch (bufCorner.type) {

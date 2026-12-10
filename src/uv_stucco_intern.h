@@ -53,8 +53,15 @@ SPDX-License-Identifier: Apache-2.0
 
 extern I32 stucStageStructCountArr[STUC_STAGE_ENUM_COUNT];
 
+typedef struct PartInfoArr {
+	PixtyValidIdx8 redirArr[INT8_MAX + 1];
+	Mesh *pArr;
+	I32 size;
+	I32 count;
+} PartInfoArr;
+
 typedef struct MapToMeshBasic {
-	Mesh outMesh;
+	PartInfoArr partArr;
 	StucCtx *pCtx;
 	const Mesh *pInMesh;
 	const StucInIslandArr *pInIslands;
@@ -66,6 +73,7 @@ typedef struct MapToMeshBasic {
 	const F32 wScale;
 	const F32 receiveLen;
 	const bool scaleMapUv;
+	const bool splitParts;
 	const I8 maskIdx;
 } MapToMeshBasic;
 
@@ -81,14 +89,14 @@ typedef struct OutBufIdxArr {
 } OutBufIdxArr;
 
 typedef struct BufOutRange {
-	Range outCorners;
+	I32 rangeIdx;
 	I32 bufMesh;
 	bool clip;
-	bool empty;
 } BufOutRange;
 
 typedef struct BufOutRangeTable {
-	BufOutRange *pArr;
+	BufOutRange *pTable;
+	Range *pArr;
 	I32 size;
 	I32 count;
 } BufOutRangeTable;
@@ -109,9 +117,8 @@ StucErr stucBuildTangentsForInPieces(
 StucErr stucBuildTangents(void *pArgs);
 StucErr stucBuildTangentsForTris(StucCtx *pCtx, Mesh *pMesh);
 
-StucErr stucInitOutMesh(
-	MapToMeshBasic *pBasic,
-	PixuctHTable *pMergeTable
+StucErr stucAllocOutMesh(
+	MapToMeshBasic *pBasic
 	//, I32 snappedVerts
 );
 void stucAddVertsToOutMesh(

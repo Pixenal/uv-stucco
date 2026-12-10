@@ -10,6 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 
 #include <attrib_utils.h>
 #include <mesh.h>
+#include <utils.h>
 
 typedef struct MeshDomain {
 	StucDomain domain;
@@ -151,43 +152,65 @@ I32 stucMeshAddVert(const StucCtx *pCtx, Mesh *pMesh, bool *pRealloced) {
 
 void stucReallocMeshToFit(const StucCtx *pCtx, Mesh *pMesh) {
 	StucMesh *pCore = &pMesh->core;
-	pMesh->faceBufSize = pCore->faceCount + 1;
-	I32 newLen = sizeof(I32) * pMesh->faceBufSize;
-	pCore->pFaces = pCtx->alloc.fpRealloc(pCore->pFaces, newLen);
-	pMesh->cornerBufSize = pCore->cornerCount;
-	newLen = sizeof(I32) * pMesh->cornerBufSize;
-	pCore->pCorners = pCtx->alloc.fpRealloc(pCore->pCorners, newLen);
-	pCore->pEdges = pCtx->alloc.fpRealloc(pCore->pEdges, newLen);
-	stucReallocAttribArr(
-		pCtx,
-		STUC_DOMAIN_FACE,
-		pMesh,
-		&pCore->faceAttribs,
-		pMesh->faceBufSize
-	);
-	stucReallocAttribArr(
-		pCtx,
-		STUC_DOMAIN_CORNER,
-		pMesh,
-		&pCore->cornerAttribs,
-		pMesh->cornerBufSize
-	);
-	pMesh->edgeBufSize = pCore->edgeCount;
-	stucReallocAttribArr(
-		pCtx,
-		STUC_DOMAIN_EDGE,
-		pMesh,
-		&pCore->edgeAttribs,
-		pMesh->edgeBufSize
-	);
-	pMesh->vertBufSize = pCore->vertCount;
-	stucReallocAttribArr(
-		pCtx,
-		STUC_DOMAIN_VERT,
-		pMesh,
-		&pCore->vertAttribs,
-		pMesh->vertBufSize
-	);
+	if (pMesh->faceBufSize != pCore->faceCount + 1) {
+		pMesh->faceBufSize = pCore->faceCount + 1;
+		I32 newLen = sizeof(I32) * pMesh->faceBufSize;
+		if (newLen) {
+			pCore->pFaces = pCtx->alloc.fpRealloc(pCore->pFaces, newLen);
+		}
+		else {
+			pCtx->alloc.fpFree(pCore->pFaces);
+			pCore->pFaces = NULL;
+		}
+		stucReallocAttribArr(
+			pCtx,
+			STUC_DOMAIN_FACE,
+			pMesh,
+			&pCore->faceAttribs,
+			pMesh->faceBufSize
+		);
+	}
+	if (pMesh->cornerBufSize != pCore->cornerCount) {
+		pMesh->cornerBufSize = pCore->cornerCount;
+		I32 newLen = sizeof(I32) * pMesh->cornerBufSize;
+		if (newLen) {
+			pCore->pCorners = pCtx->alloc.fpRealloc(pCore->pCorners, newLen);
+			pCore->pEdges = pCtx->alloc.fpRealloc(pCore->pEdges, newLen);
+		}
+		else {
+			pCtx->alloc.fpFree(pCore->pCorners);
+			pCtx->alloc.fpFree(pCore->pEdges);
+			pCore->pCorners = NULL;
+			pCore->pEdges = NULL;
+		}
+		stucReallocAttribArr(
+			pCtx,
+			STUC_DOMAIN_CORNER,
+			pMesh,
+			&pCore->cornerAttribs,
+			pMesh->cornerBufSize
+		);
+	}
+	if (pMesh->edgeBufSize != pCore->edgeCount) {
+		pMesh->edgeBufSize = pCore->edgeCount;
+		stucReallocAttribArr(
+			pCtx,
+			STUC_DOMAIN_EDGE,
+			pMesh,
+			&pCore->edgeAttribs,
+			pMesh->edgeBufSize
+		);
+	}
+	if (pMesh->vertBufSize != pCore->vertCount) {
+		pMesh->vertBufSize = pCore->vertCount;
+		stucReallocAttribArr(
+			pCtx,
+			STUC_DOMAIN_VERT,
+			pMesh,
+			&pCore->vertAttribs,
+			pMesh->vertBufSize
+		);
+	}
 }
 
 void stucMeshSetLastFace(const StucCtx *pCtx, Mesh *pMesh) {
@@ -223,9 +246,14 @@ void bulkCopyAttribs(
 		if (!pSrcAttrib) {
 			continue;
 		}
-		void *attribDestStart = stucAttribAsVoid(&pDest->pArr[i].core, SrcOffset);
+		void *pAttribDestStart = stucAttribAsVoid(&pDest->pArr[i].core, SrcOffset);
 		I32 attribTypeSize = stucGetAttribSizeIntern(pDest->pArr[i].core.type);
-		memcpy(attribDestStart, pSrcAttrib->core.pData, attribTypeSize * dataLen);
+		if (pSrcAttrib->core.pData) {
+			memcpy(pAttribDestStart, pSrcAttrib->core.pData, attribTypeSize * dataLen);
+		}
+		else {
+			memset(pAttribDestStart, 0, attribTypeSize * dataLen);
+		}
 	}
 }
 
@@ -274,17 +302,36 @@ StucErr stucCopyMesh(StucCtx *pCtx, StucMesh *pDest, const StucMesh *pSrc) {
 		pSrc->cornerCount
 	);
 	pDest->cornerCount += pSrc->cornerCount;
+	I32 srcEdgeCount = pSrc->edgeCount;
 	if (pDest->pEdges) {
-		I32 *edgesStart = pDest->pEdges + cornerBase;
-		memcpy(edgesStart, pSrc->pEdges, sizeof(I32) * pSrc->cornerCount);
+		I32 *pEdgesStart = pDest->pEdges + cornerBase;
+		if (pSrc->pEdges) {
+			memcpy(pEdgesStart, pSrc->pEdges, sizeof(I32) * pSrc->cornerCount);
+		}
+		else {
+			err = stucBuildEdgeList(
+				pCtx,
+				pSrc,
+				pEdgesStart,
+				&srcEdgeCount
+			);
+			PIX_ERR_RETURN_IFNOT(err, "");
+			PIX_ERR_RETURN_IFNOT_COND(
+				err,
+				!pSrc->edgeCount || pSrc->edgeCount == srcEdgeCount,
+				"loaded edge count differs from calculated"
+			);
+		}
 	}
-	bulkCopyAttribs(
-		&pSrc->edgeAttribs,
-		pDest->edgeCount,
-		&pDest->edgeAttribs,
-		pSrc->edgeCount
-	);
-	pDest->edgeCount += pSrc->edgeCount;
+	if (pSrc->edgeCount) {
+		bulkCopyAttribs(
+			&pSrc->edgeAttribs,
+			pDest->edgeCount,
+			&pDest->edgeAttribs,
+			pSrc->edgeCount
+		);
+	}
+	pDest->edgeCount += srcEdgeCount;
 	bulkCopyAttribs(
 		&pSrc->vertAttribs,
 		pDest->vertCount,

@@ -58,6 +58,7 @@ typedef union MergeTableVertKey {
 typedef struct MergeTableKey {
 	BufVertType type;
 	V2_I16 tile;
+	I32 part;
 	MergeTableVertKey key;
 } MergeTableKey;
 
@@ -102,8 +103,8 @@ void stucVertMergeTableInit(
 	const BufMeshArr *pBufMeshClipArr,
 	PixuctHTable *pTable
 );
-void stucMergeVerts(
-	const MapToMeshBasic *pBasic,
+void stucMergeVertsAndInitParts(
+	MapToMeshBasic *pBasic,
 	const BufMeshArr *pBufMeshArr,
 	bool clipped,
 	PixuctHTable *pTable

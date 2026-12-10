@@ -436,3 +436,14 @@ void stucReallocVertAttribsIfNeeded(StucCtx *pCtx, StucMesh *pMesh, I32 *pVertSi
 		}
 	}
 }
+
+static inline
+I32 stucPartGet(const MapToMeshBasic *pBasic, I32 face) {
+	if (!pBasic->splitParts) {
+		return 0;
+	}
+	I64 part = pBasic->pMap->pMesh->pPart ? pBasic->pMap->pMesh->pPart[face] : 0;
+	PIX_ERR_ASSERT("part should be a signed int8", part <= (I64)INT8_MAX);
+	part = part < 0 ? 0 : part;
+	return (I32)part;
+}

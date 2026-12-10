@@ -73,6 +73,8 @@ void stucInterpBufAttrib(
 );
 StucErr stucInterpAttribs(
 	MapToMeshBasic *pBasic,
+	Mesh *pOutMesh,
+	I32 part,
 	I32 threadId,
 	StucCark *pCark,
 	const BufMeshArr *pBufMeshArr,

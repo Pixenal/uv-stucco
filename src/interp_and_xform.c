@@ -10,7 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 
 typedef struct xformAndInterpVertsJobArgs {
 	JobArgs core;
-	Mesh *pOutMesh;// outmesh in core.pBasic is const
+	PartInfoArr *pPartArr;// partArr in core.pBasic is const
 	const BufMeshArr *pBufMeshArr;
 	const BufMeshArr *pBufMeshClipArr;
 	PixalcLinAlloc *pVertAlloc;
@@ -26,6 +26,7 @@ typedef struct InterpAttribsJobArgs {
 	const PixuctHTable *pMergeTable;
 	const BufOutRangeTable *pBufOutTable;
 	const OutBufIdxArr *pOutBufIdxArr;
+	I32 part;
 	JobArgsFoot foot;
 } InterpAttribsJobArgs;
 
@@ -351,6 +352,7 @@ StucErr scaleTbnByUvwMag(
 static
 StucErr xformVertFromUvwToXyz(
 	xformAndInterpVertsJobArgs *pArgs,
+	Mesh *pOutMesh,
 	V2_I16 tile,
 	const BufMesh *pBufMesh,
 	I32 vertIdx,
@@ -439,7 +441,7 @@ StucErr xformVertFromUvwToXyz(
 	PIX_ERR_RETURN_IFNOT(err, "");
 	*pTbn = tbn;
 
-	pArgs->pOutMesh->pPos[vertIdx] = _(
+	pOutMesh->pPos[vertIdx] = _(
 		xyzFlat V3ADD _(normal V3MULS mapUvw.d[2] * wScale)
 	);
 
@@ -450,7 +452,7 @@ StucErr xformVertFromUvwToXyz(
 	err = CARK_LOG_START(*pArgs->core.pCark, thread, stage, 2, 0, vertIdx, log);
 	PIX_ERR_RETURN_IFNOT(err, "");
 	for (I32 i = 0; i < 3; ++i) {
-		err = carkOutLogComp(&log, i, NULL, pArgs->pOutMesh->pPos[vertIdx].d + i);
+		err = carkOutLogComp(&log, i, NULL, pOutMesh->pPos[vertIdx].d + i);
 		PIX_ERR_RETURN_IFNOT(err, "");
 	}
 	err = carkOutLogEnd(&log);
@@ -508,6 +510,12 @@ typedef struct AttribCache {
 	I32 size;
 	I32 count;
 } AttribCache;
+
+typedef struct AttribCacheArr {
+	AttribCache *pArr;
+	I32 size;
+	I32 count;
+} AttribCacheArr;
 
 static
 void cacheAttribPairs(
@@ -801,8 +809,21 @@ StucErr xformAndInterpVertsInRange(void *pArgsVoid) {
 	StucErr err = PIX_ERR_SUCCESS;
 	xformAndInterpVertsJobArgs *pArgs = pArgsVoid;
 	const MapToMeshBasic *pBasic = pArgs->core.pShared;
-	AttribCache attribs = {0};
-	cacheAttribPairs(pBasic, pArgs->pOutMesh, STUC_DOMAIN_VERT, &attribs);
+	const StucAlloc *pAlloc = &pBasic->pCtx->alloc;
+	AttribCache attribMem = {0};
+	AttribCacheArr attribArr = {0};
+	if (pBasic->splitParts) {
+		PIXALC_DYN_ARR_RESIZE_ZERO(pAlloc, &attribArr, pArgs->pPartArr->count);
+	}
+	else {
+		attribArr.pArr = &attribMem;
+	}
+	PIX_ERR_ASSERT("", pBasic->splitParts || pArgs->pPartArr->count == 1);
+	for (I32 i = 0; i < pArgs->pPartArr->count; ++i) {
+		Mesh *pOutMesh = pArgs->pPartArr->pArr + i;
+		cacheAttribPairs(pBasic, pOutMesh, STUC_DOMAIN_VERT, attribArr.pArr + i);
+	}
+
 	PixalcLinAllocIter iter = {0};
 	pixalcLinAllocIterInit(pArgs->pVertAlloc, pArgs->core.range, &iter);
 	for (; !pixalcLinAllocIterAtEnd(&iter); pixalcLinAllocIterInc(&iter)) {
@@ -832,8 +853,12 @@ StucErr xformAndInterpVertsInRange(void *pArgsVoid) {
 			.in = {.domain = STUC_DOMAIN_CORNER, .origin = STUC_ATTRIB_ORIGIN_MESH_IN},
 			.map = {.domain = STUC_DOMAIN_VERT, .origin = STUC_ATTRIB_ORIGIN_MAP}
 		};
+		PixtyValidIdx8 outMeshIdx = pArgs->pPartArr->redirArr[pEntry->key.part];
+		PIX_ERR_ASSERT("", outMeshIdx.valid && outMeshIdx.idx >= 0);
+		Mesh *pOutMesh = pArgs->pPartArr->pArr + outMeshIdx.idx;
 		err = xformVertFromUvwToXyz(
 			pArgs,
+			pOutMesh,
 			tile,
 			pBufMesh,
 			pEntry->outVert,
@@ -846,7 +871,7 @@ StucErr xformAndInterpVertsInRange(void *pArgsVoid) {
 		interpCacheDomainCornerToVert(&interpCaches.in, &pBasic->pInMesh->core);
 		err = interpAndBlendAttribs(
 			pBasic,
-			&attribs,
+			attribArr.pArr + outMeshIdx.idx,
 			pEntry->outVert,
 			STUC_DOMAIN_VERT,
 			&tile,
@@ -858,13 +883,18 @@ StucErr xformAndInterpVertsInRange(void *pArgsVoid) {
 		);
 		PIX_ERR_RETURN_IFNOT(err, "");
 		xformNormals(
-			&pArgs->pOutMesh->core,
+			&pOutMesh->core,
 			pEntry->outVert,
 			&pEntry->transform.tbn,
 			STUC_DOMAIN_VERT
 		);
 	}
-	attribCacheDestroy(&pBasic->pCtx->alloc, &attribs);
+	for (I32 i = 0; i < pArgs->pPartArr->count; ++i) {
+		attribCacheDestroy(&pBasic->pCtx->alloc, attribArr.pArr + i);
+	}
+	if (pBasic->splitParts) {
+		PIXALC_DYN_ARR_DESTROY(&pBasic->pCtx->alloc, &attribArr);
+	}
 	return err;
 }
 
@@ -888,11 +918,15 @@ static
 I32 bufOutTableGetStart(InterpAttribsJobArgs *pArgs, I32 start) {
 	const BufOutRangeTable *pTable = pArgs->pBufOutTable;
 	I32 idx = -1;
+	//TODO optimise this?
+	// there can be a lot of bufmeshes, so a search like this isn't ideal
 	for (I32 i = 0; i < pTable->count; ++i) {
-		if (pTable->pArr[i].empty) {
+		I32 rangeStart = pTable->pTable[i].rangeIdx;
+		Range range = pTable->pArr[rangeStart + pArgs->part];
+		if (range.start == range.end) {
 			continue;
 		}
-		if (pTable->pArr[i].outCorners.start > start) {
+		if (range.start > start) {
 			break;
 		}
 		idx = i;
@@ -903,21 +937,22 @@ I32 bufOutTableGetStart(InterpAttribsJobArgs *pArgs, I32 start) {
 
 static
 I32 bufOutTableGetNext(const InterpAttribsJobArgs *pArgs, I32 idx) {
-	I32 next = -1;
+	const BufOutRangeTable *pTable = pArgs->pBufOutTable;
 	for (I32 i = idx + 1; i < pArgs->pBufOutTable->count; ++i) {
-		if (!pArgs->pBufOutTable->pArr[i].empty) {
-			next = i;
-			break;
+		I32 rangeStart = pTable->pTable[i].rangeIdx;
+		Range range = pTable->pArr[rangeStart + pArgs->part];
+		if (range.start != range.end) {
+			return i;
 		}
 	}
-	return next;
+	return -1;
 }
 
 static
 bool bufOutTableAtEnd(const InterpAttribsJobArgs *pArgs, I32 idx) {
+	I32 rangeIdx = pArgs->pBufOutTable->pTable[idx].rangeIdx + pArgs->part;
 	return
-		idx == -1 ||
-		pArgs->pBufOutTable->pArr[idx].outCorners.start >= pArgs->core.range.end;
+		idx == -1 || pArgs->pBufOutTable->pArr[rangeIdx].start >= pArgs->core.range.end;
 }
 
 static
@@ -929,7 +964,7 @@ const VertMerge *getVertMergeEntry(
 	const BufMesh **ppBufMesh,
 	FaceCorner *pBufCorner
 ) {
-	BufOutRange *pRange = pArgs->pBufOutTable->pArr + rangeIdx;
+	BufOutRange *pRange = pArgs->pBufOutTable->pTable + rangeIdx;
 	*ppBufMesh = pRange->clip ?
 		pArgs->pBufMeshClipArr->pArr + pRange->bufMesh :
 		pArgs->pBufMeshArr->pArr + pRange->bufMesh;
@@ -960,14 +995,16 @@ StucErr stucInterpCornerAttribs(void *pArgsVoid) {
 	I32 corner = pArgs->core.range.start;
 	StucStage stage = STUC_STAGE_OUTMESH;
 	StucCark *pCark = pArgs->core.pCark;
+	I32 partCount = pBasic->partArr.count;
 	for (
 		I32 i = bufOutTableGetStart(pArgs, corner);
 		!bufOutTableAtEnd(pArgs, i);
 		i = bufOutTableGetNext(pArgs, i)
 	) {
-		BufOutRange *pRange = pArgs->pBufOutTable->pArr + i;
+		I32 rangeStart = pArgs->pBufOutTable->pTable[i].rangeIdx;
+		Range range = pArgs->pBufOutTable->pArr[rangeStart + pArgs->part];
 		for (;
-			corner < pRange->outCorners.end && corner < pArgs->core.range.end;
+			corner < range.end && corner < pArgs->core.range.end;
 			++corner
 		) {
 			const BufMesh *pBufMesh = NULL;
@@ -1100,6 +1137,7 @@ StucErr stucInterpFaceAttribs(void *pArgsVoid) {
 typedef struct XformVertsJobInitInfo {
 	const BufMeshArr *pBufMeshArr;
 	const BufMeshArr *pBufMeshClipArr;
+	PartInfoArr *pPartArr;
 	Mesh *pOutMesh;
 	PixuctHTable *pMergeTable;
 	I32 vertAllocIdx;
@@ -1125,7 +1163,7 @@ void xformVertsJobInit(
 	PixalcLinAlloc *pVertAlloc =
 		pixuctHTableAllocGet(pInitInfo->pMergeTable, pInitInfo->vertAllocIdx);
 	pEntry->pVertAlloc = pVertAlloc;
-	pEntry->pOutMesh = pInitInfo->pOutMesh;
+	pEntry->pPartArr = pInitInfo->pPartArr;
 	pEntry->pBufMeshArr = pInitInfo->pBufMeshArr;
 	pEntry->pBufMeshClipArr = pInitInfo->pBufMeshClipArr;
 	 //TODO again, make an enum or something for lin-alloc handles
@@ -1152,7 +1190,7 @@ StucErr stucXFormAndInterpVerts(
 		&(XformVertsJobInitInfo) {
 			.pBufMeshArr = pBufMeshArr,
 			.pBufMeshClipArr = pBufMeshClipArr,
-			.pOutMesh = &pBasic->outMesh,
+			.pPartArr = &pBasic->partArr,
 			.pMergeTable = pMergeTable,
 			.vertAllocIdx = vertAllocIdx
 		},
@@ -1176,14 +1214,17 @@ typedef struct InterpAttribsJobInitInfo {
 	Mesh *pOutMesh;
 	const OutBufIdxArr *pOutBufIdxArr;
 	StucDomain domain;
+	I32 part;
 } InterpAttribsJobInitInfo;
 
 static
-I32 interpAttribsJobsGetRange(const StucCtx *pCtx, const void *pShared, void *pInitInfo) {
-	return stucDomainCountGetIntern(
-		&((MapToMeshBasic *)pShared)->outMesh.core,
-		((InterpAttribsJobInitInfo *)pInitInfo)->domain
-	);
+I32 interpAttribsJobsGetRange(
+	const StucCtx *pCtx,
+	const void *pShared,
+	void *pInitInfoRaw
+) {
+	InterpAttribsJobInitInfo *pInitInfo = pInitInfoRaw;
+	return stucDomainCountGetIntern(&pInitInfo->pOutMesh->core, pInitInfo->domain);
 }
 
 static
@@ -1196,6 +1237,7 @@ void interpAttribsJobInit(
 	InterpAttribsJobArgs *pEntry = pEntryVoid;
 	InterpAttribsJobInitInfo *pInitInfo = pInitInfoVoid;
 	pEntry->pOutMesh = pInitInfo->pOutMesh;
+	pEntry->part = pInitInfo->part;
 	pEntry->pBufMeshArr = pInitInfo->pBufMeshArr;
 	pEntry->pBufMeshClipArr = pInitInfo->pBufMeshClipArr;
 	pEntry->pMergeTable = pInitInfo->pMergeTable;
@@ -1205,6 +1247,8 @@ void interpAttribsJobInit(
 
 StucErr stucInterpAttribs(
 	MapToMeshBasic *pBasic,
+	Mesh *pOutMesh,
+	I32 part,
 	I32 threadId,
 	StucCark *pCark,
 	const BufMeshArr *pBufMeshArr,
@@ -1226,7 +1270,8 @@ StucErr stucInterpAttribs(
 		&(InterpAttribsJobInitInfo) {
 			.pBufMeshArr = pBufMeshArr,
 			.pBufMeshClipArr = pBufMeshClipArr,
-			.pOutMesh = &pBasic->outMesh,
+			.pOutMesh = pOutMesh,
+			.part = part,
 			.pMergeTable = pMergeTable,
 			.pBufOutTable = pBufOutTable,
 			.pOutBufIdxArr = pOutBufIdxArr,

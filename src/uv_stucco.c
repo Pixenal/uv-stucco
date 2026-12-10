@@ -355,7 +355,7 @@ StucErr mapToMeshInternal(
 	StucInIslandArr *pInIslands,
 	const StucMap *pMap,
 	Mesh *pMeshIn,
-	StucMesh *pOutMesh,
+	PartInfoArr *pPartArr,
 	V2_F32 *pUvScaleOut,
 	I8 maskIdx,
 	const StucBlendOptArr *pOptArr,
@@ -363,7 +363,8 @@ StucErr mapToMeshInternal(
 	StucWMode wMode,
 	F32 wScale,
 	F32 receiveLen,
-	bool scaleMapUv
+	bool scaleMapUv,
+	bool splitParts
 ) {
 	StucErr err = PIX_ERR_SUCCESS;
 	if (stucCheckIfNoFacesHaveMaskIdx(pMeshIn, maskIdx)) {
@@ -381,6 +382,7 @@ StucErr mapToMeshInternal(
 		.scaleMapUv = scaleMapUv,
 		.maskIdx = maskIdx,
 		.pInFaceTable = pInFaceTable,
+		.splitParts = splitParts
 	};
 	if (pInFaceTable) {
 		pixalcLinAllocInit(
@@ -441,15 +443,15 @@ StucErr mapToMeshInternal(
 
 	PixuctHTable mergeTable = {0};
 	stucVertMergeTableInit(&basic, pBufMeshArr, pBufMeshClipArr, &mergeTable);
-	stucMergeVerts(&basic, pBufMeshArr, false, &mergeTable);
-	stucMergeVerts(&basic, pBufMeshClipArr, true, &mergeTable);
+	stucMergeVertsAndInitParts(&basic, pBufMeshArr, false, &mergeTable);
+	stucMergeVertsAndInitParts(&basic, pBufMeshClipArr, true, &mergeTable);
 
 	//TODO implement vert snapping
 	//(also func doesn't currently account for InPieceArr->pNext)
 	/*
 	I32 snappedVerts = 0;
 	err = stucSnapIntersectVerts(
-		&basic,
+		&basic,pEntry->key.part
 		threadId,
 		pInPieces, pInPiecesClip,
 		&mergeTable,
@@ -458,11 +460,13 @@ StucErr mapToMeshInternal(
 	PIX_ERR_RETURN_IFNOT(err, "");
 	*/
 
-	stucInitOutMesh(&basic, &mergeTable/*, snappedVerts*/);
+	stucAllocOutMesh(&basic /*,snappedVerts*/);
 	stucAddVertsToOutMesh(&basic, &mergeTable, 0);
 	stucAddVertsToOutMesh(&basic, &mergeTable, 1);//intersect verts
 	BufOutRangeTable bufOutTable = {.size = pBufMeshArr->count + pBufMeshClipArr->count};
-	bufOutTable.pArr = pCtx->alloc.fpMalloc(bufOutTable.size * sizeof(BufOutRange));
+	bufOutTable.pArr =
+		pCtx->alloc.fpMalloc(bufOutTable.size * basic.partArr.count * sizeof(Range));
+	bufOutTable.pTable = pCtx->alloc.fpMalloc(bufOutTable.size * sizeof(BufOutRange));
 	OutBufIdxArr outBufIdxArr = {0};
 	stucAddFacesAndCornersToOutMesh(
 		&basic,
@@ -482,11 +486,17 @@ StucErr mapToMeshInternal(
 		&bufOutTable,
 		true
 	);
-	if (!basic.outMesh.core.faceCount) {
+
+	empty = true;
+	for (I32 i = 0; i < basic.partArr.count; ++i) {
+		if (basic.partArr.pArr[i].core.faceCount) {
+			stucMeshSetLastFace(pCtx, basic.partArr.pArr + i);
+			empty = false;
+		}
+	}
+	if (empty) {
 		goto cleanUp;
 	}
-	stucMeshSetLastFace(pCtx, &basic.outMesh);
-
 	err = stucBuildTangentsForInPieces(
 		pCtx,
 		threadId,
@@ -542,39 +552,48 @@ StucErr mapToMeshInternal(
 		1
 	);
 	PIX_ERR_RETURN_IFNOT(err, "");
-	err = stucInterpAttribs(
-		&basic,
-		threadId,
-		pCark,
-		pBufMeshArr, pBufMeshClipArr,
-		&mergeTable,
-		&bufOutTable,
-		&outBufIdxArr,
-		STUC_DOMAIN_FACE, stucInterpFaceAttribs
-	);
-	PIX_ERR_RETURN_IFNOT(err, "");
-	//vert merge lin-idx is replaced with out-vert idx in corner-interp job,
-	// so faces must be interpolated before corners
-	err = stucInterpAttribs(
-		&basic,
-		threadId,
-		pCark,
-		pBufMeshArr, pBufMeshClipArr,
-		&mergeTable,
-		&bufOutTable,
-		&outBufIdxArr,
-		STUC_DOMAIN_CORNER, stucInterpCornerAttribs
-	);
-	PIX_ERR_RETURN_IFNOT(err, "");
-	if (pCark->valid) {
-		err = CARK_STAGE_END(*pCark, STUC_STAGE_OUTMESH);
-		PIX_ERR_RETURN_IFNOT(err, "")
+	for (I32 i = 0; i < basic.partArr.count; ++i) {
+		Mesh *pOutMesh = basic.partArr.pArr + i;
+		err = stucInterpAttribs(
+			&basic,
+			pOutMesh,
+			i,
+			threadId,
+			pCark,
+			pBufMeshArr, pBufMeshClipArr,
+			&mergeTable,
+			&bufOutTable,
+			&outBufIdxArr,
+			STUC_DOMAIN_FACE, stucInterpFaceAttribs
+		);
+		PIX_ERR_RETURN_IFNOT(err, "");
+		//vert merge lin-idx is replaced with out-vert idx in corner-interp job,
+		// so faces must be interpolated before corners
+		err = stucInterpAttribs(
+			&basic,
+			pOutMesh,
+			i,
+			threadId,
+			pCark,
+			pBufMeshArr, pBufMeshClipArr,
+			&mergeTable,
+			&bufOutTable,
+			&outBufIdxArr,
+			STUC_DOMAIN_CORNER, stucInterpCornerAttribs
+		);
+		PIX_ERR_RETURN_IFNOT(err, "");
+		if (pCark->valid) {
+			err = CARK_STAGE_END(*pCark, STUC_STAGE_OUTMESH);
+			PIX_ERR_RETURN_IFNOT(err, "")
+		}
+		//TODO is this really needed? should be close already.
+		stucReallocMeshToFit(pCtx, pOutMesh);
 	}
-
-	stucReallocMeshToFit(pCtx, &basic.outMesh);
-	*pOutMesh = basic.outMesh.core;
 cleanUp:
 	PIXALC_DYN_ARR_DESTROY(&pCtx->alloc, &outBufIdxArr);
+	if (bufOutTable.pTable) {
+		pCtx->alloc.fpFree(bufOutTable.pTable);
+	}
 	PIXALC_DYN_ARR_DESTROY(&pCtx->alloc, &bufOutTable);
 	pixuctHTableDestroy(&mergeTable);
 	if (pBufMeshArr->pArr) {
@@ -583,6 +602,7 @@ cleanUp:
 	if (pBufMeshClipArr->pArr) {
 		stucBufMeshArrDestroy(pCtx, pBufMeshClipArr);
 	}
+	*pPartArr = basic.partArr;
 	return err;
 }
 
@@ -792,7 +812,7 @@ static
 StucErr correctIdxIndices(
 	StucCtx *pCtx,
 	const char *pName,
-	Mesh *pMeshArr,
+	StucObjArr *pObjArr,
 	const StucMapArr *pMapArr,
 	const AttribIndexedArr *pInIndexedAttribs,
 	const AttribIndexed **ppMapAttribs,
@@ -802,15 +822,16 @@ StucErr correctIdxIndices(
 	StucErr err = PIX_ERR_SUCCESS;
 	const AttribIndexed *pInIndexedAttrib =
 		stucGetAttribIndexedInternConst(pInIndexedAttribs, pName);
-	for (I32 i = 0; i < pMapArr->count; ++i) {
-		AttribArray *pAttribArr = stucGetAttribArrFromDomain(&pMeshArr[i].core, domain);
+	for (I32 i = 0; i < pObjArr->count; ++i) {
+		PIX_ERR_ASSERT("", pObjArr->pArr[i].pData->type == STUC_OBJECT_DATA_MESH_INTERN);
+		Mesh *pMesh = (void *)pObjArr->pArr[i].pData;
+		AttribArray *pAttribArr = stucGetAttribArrFromDomain(&pMesh->core, domain);
 		I32 attribIdx = 0;
 		Attrib *pAttrib =
 			stucGetAttribIntern(pName, pAttribArr, false, NULL, NULL, &attribIdx);
 		if (!ppMapAttribs[i] || !pAttrib) {
 			continue;
 		}
-		Mesh *pMesh = pMeshArr + i;
 		const AttribIndexed *pOriginIndexedAttrib = NULL;
 		err = getOriginIndexedAttrib(
 			pCtx,
@@ -908,7 +929,7 @@ StucErr appendOutIndexedAttrib(
 static
 StucErr mergeIndexedAttribs(
 	StucCtx *pCtx,
-	Mesh *pMeshArr,
+	StucObjArr *pObjArr,
 	const StucMapArr *pMapArr,
 	const AttribIndexedArr *pInIndexedAttribs,
 	AttribIndexedArr *pOutIndexedAttribs,
@@ -931,8 +952,9 @@ StucErr mergeIndexedAttribs(
 		}
 	}
 	*/
-	for (I32 i = 0; i < pMapArr->count; ++i) {
-		Mesh *pMesh = pMeshArr + i;
+	for (I32 i = 0; i < pObjArr->count; ++i) {
+		PIX_ERR_ASSERT("", pObjArr->pArr[i].pData->type == STUC_OBJECT_DATA_MESH_INTERN);
+		Mesh *pMesh = (void *)pObjArr->pArr[i].pData;
 		for (I32 j = STUC_DOMAIN_FACE; j <= STUC_DOMAIN_VERT; ++j) {
 			AttribArray *pAttribArr = stucGetAttribArrFromDomain(&pMesh->core, j);
 			for (I32 k = 0; k < pAttribArr->count; ++k) {
@@ -980,7 +1002,7 @@ StucErr mergeIndexedAttribs(
 					err = correctIdxIndices(
 						pCtx,
 						pAttrib->core.name,
-						pMeshArr,
+						pObjArr,
 						pMapArr,
 						pInIndexedAttribs,
 						ppMapAttribs,
@@ -1006,10 +1028,10 @@ typedef struct StucMapToMeshArgs {
 	StucMapArr *pMapArr;
 	StucMesh *pMeshIn;
 	StucAttribIndexedArr *pInIndexedAttribs;
-	StucMesh *pMeshOut;
-	StucAttribIndexedArr *pOutIndexedAttribs;
+	StucOutArr *pOutArr;
 	V2_F32 *pUvScaleOut;
 	bool triangulate;
+	bool splitParts;
 } StucMapToMeshArgs;
 
 static
@@ -1021,11 +1043,11 @@ StucErr mapToMeshFromJob(void *pArgsVoid, I32 threadId) {
 		pArgs->pMapArr,
 		pArgs->pMeshIn,
 		pArgs->pInIndexedAttribs,
-		pArgs->pMeshOut,
-		pArgs->pOutIndexedAttribs,
+		pArgs->pOutArr,
 		pArgs->pUvScaleOut,
 		false,
-		pArgs->triangulate
+		pArgs->triangulate,
+		pArgs->splitParts
 	);
 	pArgs->pCtx->alloc.fpFree(pArgs);
 	return err;
@@ -1037,10 +1059,10 @@ StucErr stucQueueMapToMesh(
 	StucMapArr *pMapArr,
 	StucMesh *pMeshIn,
 	StucAttribIndexedArr *pInIndexedAttribs,
-	StucMesh *pMeshOut,
-	StucAttribIndexedArr *pOutIndexedAttribs,
+	StucOutArr *pOutArr,
 	V2_F32 *pUvScaleOut,
-	bool triangulate
+	bool triangulate,
+	bool splitParts
 ) {
 	StucMapToMeshArgs *pArgs = pCtx->alloc.fpMalloc(sizeof(StucMapToMeshArgs));
 	*pArgs = (StucMapToMeshArgs) {
@@ -1048,10 +1070,10 @@ StucErr stucQueueMapToMesh(
 		.pMapArr = pMapArr,
 		.pMeshIn = pMeshIn,
 		.pInIndexedAttribs = pInIndexedAttribs,
-		.pMeshOut = pMeshOut,
-		.pOutIndexedAttribs = pOutIndexedAttribs,
+		.pOutArr = pOutArr,
 		.pUvScaleOut = pUvScaleOut,
-		.triangulate = triangulate
+		.triangulate = triangulate,
+		.splitParts = splitParts
 	};
 	pixthJobsInit(pJobHandle, 1, mapToMeshFromJob, (void **)&pArgs);
 	pCtx->threadPool.pJobStackPushJobs(
@@ -1156,15 +1178,15 @@ StucErr mapMapArrToMesh(
 	const StucMapArr *pMapArr,
 	Mesh *pMeshIn,
 	const StucAttribIndexedArr *pInIndexedAttribs,
-	StucMesh *pMeshOut,
-	StucAttribIndexedArr *pOutIndexedAttribs,
+	StucOutArr *pOutArr,
 	V2_F32 *pUvScaleOut,//TODO move this into out-mesh mesh attribs
-	bool keepExistingIdxAttribs
+	bool keepExistingIdxAttribs,
+	bool splitParts
 ) {
 	StucErr err = PIX_ERR_SUCCESS;
 	StucInIslandArr inIslands = {0};
-	Mesh *pOutBufArr = NULL;
-	StucObjArr outObjWrapArr = {0};
+	PartInfoArr *pOutBufArr = NULL;
+	StucObjArr outObjArr = {0};
 	if (pCark->valid) {
 		err = logMapArr(pCark, pMapArr);
 		PIX_ERR_THROW_IFNOT(err, "", 0);
@@ -1178,11 +1200,11 @@ StucErr mapMapArrToMesh(
 		PIX_ERR_THROW_IFNOT(err, "", 0);
 	}
 
-	pOutBufArr = pCtx->alloc.fpCalloc(pMapArr->count, sizeof(Mesh));
-	outObjWrapArr.size = outObjWrapArr.count = pMapArr->count;
-	outObjWrapArr.pArr = pCtx->alloc.fpCalloc(outObjWrapArr.size, sizeof(StucObject));
+	pOutBufArr = pCtx->alloc.fpCalloc(pMapArr->count, sizeof(PartInfoArr));
+	PixtyValidIdx8 partRedirArr[INT8_MAX + 1] = {0};
+	I8 partIdArr[INT8_MAX + 1] = {0};
+	I32 partCount = !splitParts;
 	for (I32 i = 0; i < pMapArr->count; ++i) {
-		outObjWrapArr.pArr[i].pData = (StucObjectData *)&pOutBufArr[i];
 		const StucMap *pMap = pMapArr->pArr[i].map.ptr;
 		I8 matIdx = pMapArr->pArr[i].matIdx;
 		InFaceTable inFaceTable = {0};
@@ -1255,7 +1277,7 @@ StucErr mapMapArrToMesh(
 			&inIslands,
 			pMap,
 			pMeshIn,
-			&pOutBufArr[i].core,
+			pOutBufArr + i,
 			pUvScaleOut,
 			matIdx,
 			pMapArr->pArr[i].blendOptArr,
@@ -1263,38 +1285,72 @@ StucErr mapMapArrToMesh(
 			wMode,
 			pMapArr->pArr[i].wScale,
 			pMapArr->pArr[i].receiveLen,
-			pMapArr->pArr[i].scaleMapUv
+			pMapArr->pArr[i].scaleMapUv,
+			splitParts
 		);
 		PIX_ERR_THROW_IFNOT(err, "map to mesh failed", 1);
-		PIX_ERR_CATCH(1, err, ;);
+		PIX_ERR_CATCH(1, err, ;);//TODO probably don't need a separate catch anymore
 		PIX_ERR_THROW_IFNOT(err, "", 0);
+		if (!splitParts) {
+			continue;
+		}
+		for (I32 j = 0; j < INT8_MAX; ++j) {
+			if (pOutBufArr[i].redirArr[j].valid && !partRedirArr[j].valid) {
+				partIdArr[partCount] = j;
+				++partCount;
+			}
+		}
 	}
-	pMeshOut->type.type = STUC_OBJECT_DATA_MESH;
-	Mesh meshOutWrap = {.core = *pMeshOut};
-	err = mergeIndexedAttribs(
-		pCtx,
-		pOutBufArr,
-		pMapArr,
-		pInIndexedAttribs,
-		pOutIndexedAttribs,
-		keepExistingIdxAttribs
-	);
-	PIX_ERR_THROW_IFNOT(err, "", 0);
-	err = stucMergeObjArr(pCtx, &meshOutWrap, &outObjWrapArr, false);
-	PIX_ERR_THROW_IFNOT(err, "", 0);
-	*pMeshOut = meshOutWrap.core;
+
+	PIX_ERR_ASSERT("", splitParts || partCount == 1);
+	PIXALC_DYN_ARR_RESIZE_ZERO(&pCtx->alloc, pOutArr, partCount);
+	pOutArr->count = pOutArr->size;
+	for (I32 i = 0; i < partCount; ++i) {
+		outObjArr.count = 0;
+		I32 part = partIdArr[i];
+		for (I32 j = 0; j < pMapArr->count; ++j) {
+			PixtyValidIdx8 meshIdx = pOutBufArr[j].redirArr[part];
+			if (!meshIdx.valid) {
+				continue;
+			}
+			I32 newIdx = 0;
+			PIXALC_DYN_ARR_ADD(&pCtx->alloc, &outObjArr, newIdx);
+			outObjArr.pArr[newIdx].pData = (void *)&pOutBufArr[j].pArr[meshIdx.idx].core;
+		}
+		StucMesh *pMeshOut = &pOutArr->pArr[i].mesh;
+		pMeshOut->type.type = STUC_OBJECT_DATA_MESH;
+		Mesh meshOutWrap = {.core = *pMeshOut};
+		err = mergeIndexedAttribs(
+			pCtx,
+			&outObjArr,
+			pMapArr,
+			pInIndexedAttribs,
+			&pOutArr->pArr[i].idxAttribs,
+			keepExistingIdxAttribs
+		);
+		PIX_ERR_THROW_IFNOT(err, "", 0);
+		err = stucMergeObjArr(pCtx, &meshOutWrap, &outObjArr, false);
+		PIX_ERR_THROW_IFNOT(err, "", 0);
+		pOutArr->pArr[i].mesh = meshOutWrap.core;
+	}
 	PIX_ERR_CATCH(0, err,
-		stucMeshDestroy(pCtx, pMeshOut);
+		for (I32 i = 0; i < partCount; ++i) {
+			stucMeshDestroy(pCtx, &pOutArr->pArr[i].mesh);
+			stucAttribIndexedArrDestroy(pCtx, &pOutArr->pArr[i].idxAttribs);
+		}
+		pOutArr->count = 0;
 	);
 	stucInIslandsDestroy(pCtx, &inIslands);
-	//meshes are stored on an arr buf, which we can't call stucObjArrDestroy
 	if (pOutBufArr) {
 		for (I32 i = 0; i < pMapArr->count; ++i) {
-			stucMeshDestroy(pCtx, &pOutBufArr[i].core);
+			for (I32 j = 0; j < pOutBufArr[i].count; ++j) {
+				stucMeshDestroy(pCtx, &pOutBufArr[i].pArr[j].core);
+			}
+			PIXALC_DYN_ARR_DESTROY(&pCtx->alloc, pOutBufArr + i);
 		}
 		pCtx->alloc.fpFree(pOutBufArr);
 	}
-	PIXALC_DYN_ARR_DESTROY(&pCtx->alloc, &outObjWrapArr);
+	PIXALC_DYN_ARR_DESTROY(&pCtx->alloc, &outObjArr);
 	return err;
 }
 
@@ -1372,7 +1428,13 @@ StucErr initMeshInWrap(
 			!meshIn.edgeAttribs.count,
 			"in-mesh has edge attribs, yet no edge list"
 		);
-		err = stucBuildEdgeList(pCtx, &pWrap->core);
+		pWrap->core.pEdges = pCtx->alloc.fpMalloc(sizeof(I32) * pWrap->core.cornerCount);
+		err = stucBuildEdgeList(
+			pCtx,
+			&pWrap->core,
+			pWrap->core.pEdges,
+			&pWrap->core.edgeCount
+		);
 		PIX_ERR_RETURN_IFNOT(err, "failed to build edge list");
 		printf("finished building edge list\n");
 	}
@@ -1388,7 +1450,7 @@ StucErr initMeshInWrap(
 		pCtx,
 		pWrap,
 		~STUC_ATTRIB_USE_FIELD(((StucAttribUse[]) { //all except for
-			STUC_ATTRIB_USE_RECEIVE,
+			STUC_ATTRIB_USE_PART,
 			STUC_ATTRIB_USE_USG,
 			STUC_ATTRIB_USE_EDGE_LEN
 		})),
@@ -1431,11 +1493,11 @@ StucErr stucMapToMesh(
 	const StucMapArr *pMapArr,
 	const StucMesh *pMeshIn,
 	const StucAttribIndexedArr *pInIndexedAttribs,
-	StucMesh *pMeshOut,
-	StucAttribIndexedArr *pOutIndexedAttribs,
+	StucOutArr *pOutArr,
 	V2_F32 *pUvScaleOut,
 	bool keepExistingIdxAttribs,
-	bool triangulate
+	bool triangulate,
+	bool splitParts
 ) {
 	StucErr err = PIX_ERR_SUCCESS;
 	StucCark cark = {0};
@@ -1478,10 +1540,10 @@ StucErr stucMapToMesh(
 		pMapArr,
 		&meshInWrap,
 		pInIndexedAttribs,
-		pMeshOut,
-		pOutIndexedAttribs,
+		pOutArr,
 		pUvScaleOut,
-		keepExistingIdxAttribs
+		keepExistingIdxAttribs,
+		splitParts
 	);
 	PIX_ERR_THROW_IFNOT(err, "", 0);
 	if (cark.valid) {
@@ -1490,8 +1552,10 @@ StucErr stucMapToMesh(
 		PIX_ERR_THROW_IFNOT(err, "", 0);
 	}
 	if (triangulate) {
-		err = stucMeshTriangulate(pCtx, pMeshOut);
-		PIX_ERR_THROW_IFNOT(err, "", 0);
+		for (I32 i = 0; i < pOutArr->count; ++i) {
+			err = stucMeshTriangulate(pCtx, &pOutArr->pArr[i].mesh);
+			PIX_ERR_THROW_IFNOT(err, "", 0);
+		}
 	}
 	PIX_ERR_CATCH(0, err, ;);
 	if (builtEdges && meshInWrap.core.pEdges) {

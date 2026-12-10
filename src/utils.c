@@ -58,6 +58,7 @@ bool stucCheckIfVertIsPreserve(const Mesh *pMesh, I32 vert) {
 		numAdjPreserve == 1 || numAdjPreserve == 3;
 }
 
+/*
 bool stucCheckIfEdgeIsReceive(const Mesh *pMesh, I32 edge, F32 receiveLen) {
 	PIX_ERR_ASSERT("", pMesh && edge >= 0);
 	if (pMesh->pEdgeReceive) {
@@ -72,6 +73,7 @@ bool stucCheckIfEdgeIsReceive(const Mesh *pMesh, I32 edge, F32 receiveLen) {
 	}
 	return true;
 }
+*/
 
 typedef struct AdjEntry {
 	I32 face;
@@ -129,15 +131,21 @@ StucErr buildCornerAdjTable(
 }
 
 static
-StucErr findEdgesForFace(StucMesh *pMesh, AdjBucket* pAdjTable, I32 idx) {
+StucErr findEdgesForFace(
+	const StucMesh *pMesh,
+	AdjBucket *pAdjTable,
+	I32 idx,
+	I32 *pEdgeCount,
+	I32 *pEdges
+) {
 	StucErr err = PIX_ERR_SUCCESS;
 	FaceRange face = stucGetFaceRange(pMesh, idx);
 	for (I32 j = 0; j < face.range.size; ++j) {
-		if (pMesh->pEdges[face.range.start + j] >= 0) {
+		if (pEdges[face.range.start + j] >= 0) {
 			continue; //Already set
 		}
 		I32 edge = pMesh->edgeCount;
-		pMesh->edgeCount++;
+		++*pEdgeCount;
 		AdjBucket* pBucket = pAdjTable + pMesh->pCorners[face.range.start + j];
 		PIX_ERR_ASSERT("", pBucket->count > 0 && pBucket->size >= pBucket->count);
 		for (I32 k = 0; k < pBucket->count; ++k) {
@@ -154,34 +162,43 @@ StucErr findEdgesForFace(StucMesh *pMesh, AdjBucket* pAdjTable, I32 idx) {
 			I32 nextCorner = (j + 1) % face.range.size;
 			I32 otherPrevCorner = pEntry->corner ?
 				pEntry->corner - 1 : otherFace.range.size - 1;
-			if (pMesh->pEdges[otherFace.range.start + otherPrevCorner] >= 0) {
+			if (pEdges[otherFace.range.start + otherPrevCorner] >= 0) {
 				continue; //Already set
 			}
 			if (pMesh->pCorners[face.range.start + nextCorner] !=
 				pMesh->pCorners[otherFace.range.start + otherPrevCorner]) {
 				continue; //Not connected
 			}
-			pMesh->pEdges[otherFace.range.start + otherPrevCorner] = edge;
+			pEdges[otherFace.range.start + otherPrevCorner] = edge;
 			break;
 		}
-		pMesh->pEdges[face.range.start + j] = edge;
+		pEdges[face.range.start + j] = edge;
 	}
 	return err;
 }
 
 static
-StucErr findEdges(StucMesh* pMesh, AdjBucket* pAdjTable) {
+StucErr findEdges(
+	const StucMesh *pMesh,
+	AdjBucket *pAdjTable,
+	I32 *pEdgeCount,
+	I32 *pEdges
+) {
 	StucErr err = PIX_ERR_SUCCESS;
 	for (I32 i = 0; i < pMesh->faceCount; ++i) {
-		err = findEdgesForFace(pMesh, pAdjTable, i);
+		err = findEdgesForFace(pMesh, pAdjTable, i, pEdgeCount, pEdges);
 		PIX_ERR_RETURN_IFNOT(err, "");
 	}
 	return err;
 }
 
-StucErr stucBuildEdgeList(StucCtx *pCtx, StucMesh *pMesh) {
+StucErr stucBuildEdgeList(
+	StucCtx *pCtx,
+	const StucMesh *pMesh,
+	I32 *pEdges,
+	I32 *pEdgeCount
+) {
 	StucErr err = PIX_ERR_SUCCESS;
-	PIX_ERR_RETURN_IFNOT_COND(err, !pMesh->pEdges, "");
 	const StucAlloc *pAlloc = &pCtx->alloc;
 	PIX_ERR_ASSERT("", pMesh->vertCount);
 	AdjBucket* pAdjTable =
@@ -191,13 +208,10 @@ StucErr stucBuildEdgeList(StucCtx *pCtx, StucMesh *pMesh) {
 	{
 		PIX_ERR_ASSERT("", pMesh->cornerCount);
 		I32 dataSize = sizeof(I32) * pMesh->cornerCount;
-		pMesh->pEdges = pAlloc->fpMalloc(dataSize);
-		memset(pMesh->pEdges, -1, dataSize);
-		err = findEdges(pMesh, pAdjTable);
+		memset(pEdges, -1, dataSize);
+		err = findEdges(pMesh, pAdjTable, pEdgeCount, pEdges);
 		PIX_ERR_THROW_IFNOT(err, "'findEdges' returned error", 1);
-		PIX_ERR_CATCH(1, err,
-			pAlloc->fpFree(pMesh->pEdges);
-		);
+		PIX_ERR_CATCH(1, err, ;);//this catch is no longer needed
 	}
 	PIX_ERR_CATCH(0, err, ;);
 	adjTableDestroyBuckets(pAlloc, pMesh->vertCount, pAdjTable);
@@ -1436,4 +1450,18 @@ void stucLogStageInstAdd(JobArgs *pJobArgs, StucStage stage) {
 		}
 		PIX_ERR_ASSERT("", inst == pJobArgs->logInst);
 	}
+}
+
+StucErr stucOutArrDestroy(StucCtx *pCtx, StucOutArr *pOutArr, bool deep) {
+	StucErr err = PIX_ERR_SUCCESS;
+	if (deep) {
+		for (I32 i = 0; i < pOutArr->count; ++i) {
+			err = stucMeshDestroy(pCtx, &pOutArr->pArr[i].mesh);
+			PIX_ERR_RETURN_IFNOT(err, "");
+			err = stucAttribIndexedArrDestroy(pCtx, &pOutArr->pArr[i].idxAttribs);
+			PIX_ERR_RETURN_IFNOT(err, "");
+		}
+	}
+	PIXALC_DYN_ARR_DESTROY(&pCtx->alloc, pOutArr);
+	return err;
 }
